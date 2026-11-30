@@ -316,6 +316,9 @@ def consensus(docling: dict[str, Any], pymupdf4llm: dict[str, Any]) -> dict[str,
         numeric_mismatch = _numeric_tokens(left) != _numeric_tokens(right)
         if numeric_mismatch:
             material_reasons.append(f"p{page}:numeric_token_mismatch")
+        # Never allow high document similarity to mask an already-disagreed page.
+        if page_similarity is not None and page_similarity < 0.48:
+            material_reasons.append(f"p{page}:text_similarity_below_threshold")
         page_status = (
             "DISAGREED"
             if numeric_mismatch or (page_similarity is not None and page_similarity < 0.48)
