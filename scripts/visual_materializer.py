@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import tempfile
 import urllib.parse
@@ -80,12 +81,19 @@ def download_source(url: str, destination: Path) -> None:
 
 
 def normalized_clip(page: fitz.Page, bbox: dict) -> fitz.Rect:
-    x = float(bbox.get("x", 0))
-    y = float(bbox.get("y", 0))
-    width = float(bbox.get("width", 0))
-    height = float(bbox.get("height", 0))
-    if not (0 <= x < 1 and 0 <= y < 1 and width > 0 and height > 0):
+    if bbox.get("coordinate_space") != "RELATIVE_TOP_LEFT":
+        raise RuntimeError("Unsupported visual coordinate space.")
+    values = [bbox.get(key) for key in ("x", "y", "width", "height")]
+    if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
         raise RuntimeError("Invalid relative visual bbox.")
+    x, y, width, height = values
+    if not (0 <= x < 1 and 0 <= y < 1 and width > 0 and height > 0
+            and x + width <= 1.000001 and y + height <= 1.000001):
+        raise RuntimeError("Visual region outside source page.")
+    # Until the extraction engines attest a shared rotation/crop coordinate frame,
+    # do not guess how to transform their regions.
+    if page.rotation != 0:
+        raise RuntimeError("Rotated source page requires coordinate review.")
     page_rect = page.rect
     clip = fitz.Rect(
         page_rect.x0 + x * page_rect.width,
@@ -101,25 +109,20 @@ def normalized_clip(page: fitz.Page, bbox: dict) -> fitz.Rect:
 
 def render_png(page: fitz.Page, bbox: dict):
     clip = normalized_clip(page, bbox)
-    last = None
-    for scale in (3.0, 2.5, 2.0, 1.5, 1.0):
+    # Start with the higher-resolution original, bounded before allocation.
+    max_scale = min(600 / 72, (MAX_DIMENSION - 2) / max(clip.width, clip.height))
+    for factor in (1.0, 0.8, 0.65, 0.5, 0.4):
+        scale = max_scale * factor
         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
         data = pix.tobytes("png")
-        last = (data, pix.width, pix.height)
         if (
-            pix.width <= MAX_DIMENSION
+            min(pix.width, pix.height) >= 2
+            and pix.width <= MAX_DIMENSION
             and pix.height <= MAX_DIMENSION
             and len(data) <= MAX_BYTES
         ):
-            return last
-    assert last is not None
-    if (
-        last[1] > MAX_DIMENSION
-        or last[2] > MAX_DIMENSION
-        or len(last[0]) > MAX_BYTES
-    ):
-        raise RuntimeError("Visual crop remains too large after downscaling.")
-    return last
+            return data, pix.width, pix.height
+    raise RuntimeError("Visual crop does not satisfy technical size limits.")
 
 
 def process_claim(claim: dict) -> None:
@@ -137,14 +140,16 @@ def process_claim(claim: dict) -> None:
         download_source(source_url, pdf_path)
         document = fitz.open(pdf_path)
         try:
+            seen = set()
             for region in regions:
                 if not isinstance(region, dict):
                     raise RuntimeError("Invalid visual region.")
-                page_number = int(region.get("page_number") or 0)
+                page_number = region.get("page_number")
                 source_ref = str(region.get("source_ref") or "").strip()
                 bbox = region.get("bbox")
-                if page_number < 1 or page_number > document.page_count or not source_ref or not isinstance(bbox, dict):
+                if type(page_number) is not int or page_number < 1 or page_number > document.page_count or not source_ref.startswith(f"p{page_number}:") or source_ref in seen or not isinstance(bbox, dict):
                     raise RuntimeError("Visual region is not traceable to the source.")
+                seen.add(source_ref)
                 page = document.load_page(page_number - 1)
                 png, width, height = render_png(page, bbox)
                 response = worker_post(
