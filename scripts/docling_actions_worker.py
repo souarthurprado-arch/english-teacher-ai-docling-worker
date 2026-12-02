@@ -31,6 +31,7 @@ from pypdf import PdfReader
 
 from hybrid_extraction import attach as attach_hybrid_evidence
 from native_pdf_review import native_candidate_pages, reconcile_pdf
+from native_layout_review import attach_layout_review
 
 WORKER_URL = os.environ.get(
     "DOCLING_WORKER_URL",
@@ -518,7 +519,8 @@ def reconcile_pdf_batch(extraction, pdf, source_url, page_range, total_pages):
         n: extract_batch(source_url, (n, n), total_pages, native_only=True)
         for n in native_candidate_pages(pdf, selected)
     }
-    return reconcile_pdf(extraction, pdf, baselines)
+    reconciled = reconcile_pdf(extraction, pdf, baselines)
+    return attach_layout_review(reconciled, pdf, selected)
 
 
 def download_source_file(source_url: str, suffix: str) -> str:
