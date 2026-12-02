@@ -610,7 +610,7 @@ def submit_preview(
         timeout=70,
     )
     if not isinstance(response, dict) or response.get("ok") is not True:
-        raise RuntimeError(f"Supabase rejected page preview {page_number}: {response!r}")
+        raise RuntimeError(f"Supabase rejected page preview {page_number}")
 
 
 def ranges_for(page_count: int | None, batch_pages: int) -> list[tuple[int, int] | None]:
@@ -624,83 +624,19 @@ def ranges_for(page_count: int | None, batch_pages: int) -> list[tuple[int, int]
 
 
 
-def write_page_audit_previews(document: pymupdf.Document) -> None:
-    """Render compact full-page previews for manual source-fidelity review."""
-    directory = "/tmp/source-page-audit"
-    os.makedirs(directory, exist_ok=True)
-    for page_number in range(1, len(document) + 1):
-        payload, width, height = render_pdf_page_preview(document, page_number)
-        with open(os.path.join(directory, f"page-{page_number:03d}.webp"), "wb") as handle:
-            handle.write(payload)
-    print(f"Stored {len(document)} page preview(s) for source-fidelity audit.")
-
-
-def write_style_audit(document: pymupdf.Document, *, file_id: str) -> None:
-    """Persist a compact source-style inventory for editorial fidelity auditing."""
-    pages: dict[str, list[dict[str, Any]]] = {}
-    totals = {"bold": 0, "italic": 0, "bold_italic": 0}
-    for page_index in range(len(document)):
-        page = document.load_page(page_index)
-        payload = page.get_text("dict")
-        styled: list[dict[str, Any]] = []
-        for block in payload.get("blocks", []):
-            if not isinstance(block, dict) or block.get("type") != 0:
-                continue
-            for line in block.get("lines", []):
-                if not isinstance(line, dict):
-                    continue
-                for span in line.get("spans", []):
-                    if not isinstance(span, dict):
-                        continue
-                    text_value = " ".join(str(span.get("text") or "").split()).strip()
-                    if not text_value:
-                        continue
-                    flags = int(span.get("flags") or 0)
-                    font = str(span.get("font") or "")
-                    font_lc = font.lower()
-                    bold = bool(flags & 16) or "bold" in font_lc or "black" in font_lc
-                    italic = bool(flags & 2) or "italic" in font_lc or "oblique" in font_lc
-                    if not (bold or italic):
-                        continue
-                    bbox = span.get("bbox")
-                    item = {
-                        "text": text_value[:500],
-                        "font": font[:120],
-                        "size": round(float(span.get("size") or 0.0), 2),
-                        "flags": flags,
-                        "bold": bold,
-                        "italic": italic,
-                    }
-                    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-                        item["bbox"] = [round(float(value), 2) for value in bbox]
-                    styled.append(item)
-                    if bold and italic:
-                        totals["bold_italic"] += 1
-                    elif bold:
-                        totals["bold"] += 1
-                    elif italic:
-                        totals["italic"] += 1
-        if styled:
-            pages[str(page_index + 1)] = styled
-    result = {
-        "file_id": file_id,
-        "engine": "PyMuPDF",
-        "method": "SOURCE_STYLE_SPANS_V1",
-        "page_count": len(document),
-        "limitations": [
-            "Bold and italic are derived from PDF font flags/font names.",
-            "Underline is not reliably encoded as a font span and is not certified by this audit."
-        ],
-        "totals": totals,
-        "pages": pages,
+def safe_failure_message(exc: Exception) -> str:
+    # Only exact, known source-free diagnostics may leave the worker.
+    allowed = {
+        "Uncorroborated source list marker; evidence requires recovery.",
+        "Docling conversion incomplete; evidence requires recovery.",
+        "Docling batch page inventory incomplete or ambiguous.",
+        "Docling element refers to a page outside the batch inventory.",
     }
-    with open("/tmp/source-style-audit.json", "w", encoding="utf-8") as handle:
-        json.dump(result, handle, ensure_ascii=False, separators=(",", ":"))
-    print(
-        "Stored source style audit: "
-        f"{len(pages)} page(s), {totals['bold']} bold, "
-        f"{totals['italic']} italic, {totals['bold_italic']} bold+italic span(s)."
-    )
+    if type(exc) is RuntimeError and str(exc) in allowed:
+        return str(exc)
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"Docling worker HTTP error ({int(exc.code)}); inspect private job status."
+    return "Docling worker failed; inspect private job status."
 
 
 def main() -> int:
@@ -769,23 +705,19 @@ def main() -> int:
         if str(value).isdigit() and int(value) > 0
     }
 
-    if reconstruction_only and pdf_document is not None:
-        write_style_audit(pdf_document, file_id=file_id)
-        write_page_audit_previews(pdf_document)
-
     if not file_id or not source_url:
         raise RuntimeError("Claimed job is missing file_id/source_url.")
 
     resumed = bool(completed_batches)
     print(
-        f"Processing {job.get('file_name') or file_id}: {len(ranges)} batch(es)"
+        f"Processing claimed file: {len(ranges)} batch(es)"
         + (f", resuming after {len(completed_batches)} completed." if resumed else ".")
     )
     try:
         if reconstruction_only:
             print(
                 f"Docling reconstruction pass: {len(reconstruction_pages)} page(s) "
-                f"requested for {job.get('file_name') or file_id}."
+                "requested."
             )
             for page_number in reconstruction_pages:
                 if page_number in reconstruction_completed_pages:
@@ -833,7 +765,7 @@ def main() -> int:
                 )
                 if not isinstance(response, dict) or response.get("ok") is not True:
                     raise RuntimeError(
-                        f"Supabase rejected reconstruction page {page_number}: {response!r}"
+                        f"Supabase rejected reconstruction page {page_number}"
                     )
                 reconstruction_completed_pages.add(page_number)
 
@@ -844,7 +776,7 @@ def main() -> int:
             )
             if not isinstance(response, dict) or response.get("ok") is not True:
                 raise RuntimeError(
-                    f"Supabase could not finalize Docling reconstruction: {response!r}"
+                    f"Supabase could not finalize Docling reconstruction"
                 )
             print("Docling reconstruction pass completed; awaiting ChatGPT curation.")
             return 0
@@ -852,7 +784,7 @@ def main() -> int:
         if preview_backfill_only:
             print(
                 f"Preview-only backfill: {len(preview_pages)} page(s) requested "
-                f"for {job.get('file_name') or file_id}."
+                "for claimed file."
             )
             for page_number in preview_pages:
                 if page_number in existing_previews:
@@ -886,7 +818,7 @@ def main() -> int:
             )
             if not isinstance(response, dict) or response.get("ok") is not True:
                 raise RuntimeError(
-                    f"Supabase could not finalize preview backfill: {response!r}"
+                    f"Supabase could not finalize preview backfill"
                 )
             print("Preview backfill completed.")
             return 0
@@ -961,16 +893,17 @@ def main() -> int:
                 timeout=70,
             )
             if not isinstance(response, dict) or response.get("ok") is not True:
-                raise RuntimeError(f"Supabase rejected batch {index}: {response!r}")
+                raise RuntimeError(f"Supabase rejected batch {index}")
         print("Docling extraction and curation completed.")
         return 0
     except Exception as exc:
-        message = f"{type(exc).__name__}: {exc}"[:480]
+        # Public CI logs must not contain signed URLs, source text or API payloads.
+        message = safe_failure_message(exc)
         print(message, file=sys.stderr)
         try:
             worker_call("fail", {"file_id": file_id, "message": message}, timeout=30)
-        except Exception as callback_exc:
-            print(f"Failure callback also failed: {callback_exc}", file=sys.stderr)
+        except Exception:
+            print("Failure callback also failed.", file=sys.stderr)
         return 1
     finally:
         if pdf_document is not None:
@@ -983,4 +916,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(safe_failure_message(exc), file=sys.stderr)
+        raise SystemExit(1) from None
