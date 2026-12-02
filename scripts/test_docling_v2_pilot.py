@@ -1,7 +1,8 @@
 import unittest
+from unittest.mock import patch
 
 from docling_v2_pilot import endpoint, request_body, inspect_result, valid_bbox
-from docling_actions_worker import batch_page_map, normalize_bbox
+from docling_actions_worker import batch_page_map, normalize_bbox, extract_batch
 
 def fixture():
     return {"status":"success","errors":[],"document":{"json_content":{
@@ -17,6 +18,19 @@ class PilotTests(unittest.TestCase):
             self.assertEqual(body["options"]["vlm_pipeline_preset"],preset)
             self.assertIn("doclang",body["options"]["to_formats"])
         self.assertEqual(request_body(b"synthetic","standard")["options"]["pipeline"],"standard")
+
+    def test_canonical_v1_source_and_target(self):
+        body=request_body(b"synthetic","standard")
+        self.assertEqual(body["sources"],[{"kind":"file","filename":"page.pdf","base64_string":"c3ludGhldGlj"}])
+        self.assertEqual(body["target"],{"kind":"inbody"})
+        self.assertNotIn("file_sources",body)
+        with patch("docling_actions_worker.http_json",return_value=fixture()) as send, patch("docling_actions_worker.compact_document",return_value={"ok":True}):
+            self.assertEqual(extract_batch("https://example.invalid/synthetic.pdf",(1,1),1),{"ok":True})
+            request=send.call_args.kwargs["body"]
+            self.assertEqual(request["sources"],[{"kind":"http","url":"https://example.invalid/synthetic.pdf"}])
+            self.assertEqual(request["target"],{"kind":"inbody"})
+            self.assertNotIn("http_sources",request)
+            self.assertEqual(request["options"]["page_range"],[1,1])
 
     def test_loopback_only(self):
         self.assertEqual(endpoint("http://127.0.0.1:5001"),"http://127.0.0.1:5001/v1/convert/source")
