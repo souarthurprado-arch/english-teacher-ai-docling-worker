@@ -447,7 +447,11 @@ def extract_batch(
     raw = http_json(
         f"{DOCLING_URL}/v1/convert/source",
         method="POST",
-        body={"http_sources": [{"url": source_url}], "options": options},
+        body={
+            "sources": [{"kind": "http", "url": source_url}],
+            "target": {"kind": "inbody"},
+            "options": options,
+        },
         timeout=420,
     )
     if not isinstance(raw, dict):
