@@ -7,6 +7,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -69,6 +70,16 @@ def convert(url: str, page: bytes, profile: str) -> dict:
     return json.loads(raw)
 
 
+def valid_bbox(box: dict, size: dict) -> bool:
+    if not isinstance(box, dict) or box.get("coord_origin") not in {"TOPLEFT", "BOTTOMLEFT"}:
+        return False
+    if any(type(box.get(k)) not in (int, float) or not math.isfinite(box[k]) for k in ("l", "t", "r", "b")):
+        return False
+    l, r = sorted((box["l"], box["r"]))
+    t, b = sorted((box["t"], box["b"]))
+    return 0 <= l < r <= size["width"] * 1.000001 and 0 <= t < b <= size["height"] * 1.000001
+
+
 def inspect_result(result: dict) -> dict:
     if not isinstance(result, dict) or result.get("status") != "success" or result.get("errors"):
         raise ValueError("Incomplete conversion; keep in recovery.")
@@ -80,6 +91,9 @@ def inspect_result(result: dict) -> dict:
         doc = json.loads(doc)
     if not isinstance(doc, dict) or not isinstance(doc.get("pages"), dict) or set(doc["pages"]) != {"1"}:
         raise ValueError("Ambiguous single-page provenance.")
+    size = doc["pages"]["1"].get("size") if isinstance(doc["pages"]["1"], dict) else None
+    if not isinstance(size, dict) or any(type(size.get(k)) not in (int, float) or not math.isfinite(size[k]) or size[k] <= 0 for k in ("width", "height")):
+        raise ValueError("Missing page dimensions.")
     counts = {}
     for name in ("texts", "tables", "pictures"):
         elements = doc.get(name)
@@ -89,7 +103,7 @@ def inspect_result(result: dict) -> dict:
         for element in elements:
             prov = element.get("prov") if isinstance(element, dict) else None
             if not isinstance(prov, list) or not prov or any(
-                not isinstance(p, dict) or p.get("page_no") != 1 or not isinstance(p.get("bbox"), dict)
+                not isinstance(p, dict) or p.get("page_no") != 1 or not valid_bbox(p.get("bbox"), size)
                 for p in prov
             ):
                 raise ValueError("Element without unambiguous page geometry.")
@@ -147,6 +161,8 @@ def main():
                 file = f"page-{number:04d}-{profile}.json"
                 write_private(args.output / file, result)
                 record["raw_response"] = file
+                with (args.output / file).open("rb") as raw_response:
+                    record["raw_response_sha256"] = hashlib.file_digest(raw_response, "sha256").hexdigest()
                 record.update(inspect_result(result))
                 record["status"] = "AWAITING_EDITORIAL_REVIEW"
             except Exception as exc:
