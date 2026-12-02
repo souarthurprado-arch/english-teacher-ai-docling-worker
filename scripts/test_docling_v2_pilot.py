@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from docling_v2_pilot import endpoint, request_body, inspect_result, valid_bbox
-from docling_actions_worker import batch_page_map, normalize_bbox, extract_batch, compact_document, source_text_fragment
+from docling_actions_worker import batch_page_map, normalize_bbox, extract_batch, compact_document, source_text_fragment, safe_failure_message
 
 def fixture():
     return {"status":"success","errors":[],"document":{"json_content":{
@@ -63,6 +63,17 @@ class PilotTests(unittest.TestCase):
         document["texts"][0]["orig"]="playing"
         with self.assertRaises(RuntimeError):
             compact_document(document,"",page_range=(1,1),total_pages=1)
+
+    def test_public_failure_diagnostics_do_not_leak_source(self):
+        from urllib.error import HTTPError
+        private="https://example.invalid/source.pdf?token=synthetic-secret"
+        for exc in [RuntimeError(private), ValueError("Synthetic confidential file.pdf"), HTTPError(private,403,"private",{},None)]:
+            message=safe_failure_message(exc)
+            self.assertNotIn("example.invalid",message)
+            self.assertNotIn("synthetic-secret",message)
+            self.assertNotIn("confidential",message)
+        reason="Uncorroborated source list marker; evidence requires recovery."
+        self.assertEqual(safe_failure_message(RuntimeError(reason)),reason)
 
     def test_loopback_only(self):
         self.assertEqual(endpoint("http://127.0.0.1:5001"),"http://127.0.0.1:5001/v1/convert/source")
