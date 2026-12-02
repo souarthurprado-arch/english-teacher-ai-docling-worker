@@ -30,6 +30,7 @@ from PIL import Image, ImageOps
 from pypdf import PdfReader
 
 from hybrid_extraction import attach as attach_hybrid_evidence
+from native_pdf_review import native_candidate_pages, reconcile_pdf
 
 WORKER_URL = os.environ.get(
     "DOCLING_WORKER_URL",
@@ -456,6 +457,7 @@ def extract_batch(
     total_pages: int | None,
     *,
     force_ocr: bool = False,
+    native_only: bool = False,
 ) -> dict[str, Any]:
     options: dict[str, Any] = {
         "pipeline": "standard",
@@ -463,8 +465,8 @@ def extract_batch(
         "image_export_mode": "placeholder",
         "include_images": False,
         "include_page_images": False,
-        "do_ocr": True,
-        "force_ocr": force_ocr,
+        "do_ocr": not native_only,
+        "force_ocr": force_ocr and not native_only,
         "do_table_structure": True,
         "table_mode": "accurate",
         "abort_on_error": True,
@@ -504,8 +506,19 @@ def extract_batch(
         text_content if isinstance(text_content, str) else "",
         page_range=page_range,
         total_pages=total_pages,
-        preserve_text_geometry=force_ocr,
+        preserve_text_geometry=force_ocr or native_only,
     )
+
+
+def reconcile_pdf_batch(extraction, pdf, source_url, page_range, total_pages):
+    if pdf is None:
+        return extraction
+    selected = page_range or (1, len(pdf))
+    baselines = {
+        n: extract_batch(source_url, (n, n), total_pages, native_only=True)
+        for n in native_candidate_pages(pdf, selected)
+    }
+    return reconcile_pdf(extraction, pdf, baselines)
 
 
 def download_source_file(source_url: str, suffix: str) -> str:
@@ -753,6 +766,7 @@ def main() -> int:
                         f"Hybrid reconstruction consensus page {page_number}: "
                         f"{consensus_state}."
                     )
+                extraction = reconcile_pdf_batch(extraction, pdf_document, source_url, (page_number, page_number), page_count)
                 extraction = with_evidence_fingerprint(extraction)
                 response = worker_call(
                     "submit_reconstruction",
@@ -846,6 +860,7 @@ def main() -> int:
                     f"Hybrid extraction consensus pages {label}: "
                     f"{consensus_state}."
                 )
+            extraction = reconcile_pdf_batch(extraction, pdf_document, source_url, page_range, page_count)
             extraction = with_evidence_fingerprint(extraction)
 
             visual_pages = sorted(
