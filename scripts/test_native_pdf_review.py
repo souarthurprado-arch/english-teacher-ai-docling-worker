@@ -4,7 +4,7 @@ import unittest
 import pymupdf
 from PIL import Image, ImageDraw
 
-from native_pdf_review import native_candidate_pages, reconcile_pdf, page_texts
+from native_pdf_review import native_candidate_pages, reconcile_pdf, page_texts, simple_geometry
 
 
 class NativeReviewTest(unittest.TestCase):
@@ -60,6 +60,17 @@ class NativeReviewTest(unittest.TestCase):
 
     def test_unmodified_ocr_if_no_native_pages(self):
         self.assertEqual(reconcile_pdf(self.ocr,self.pdf,{}),self.ocr)
+
+    def test_negligible_cropbox_rounding_allowed(self):
+        page=self.pdf[0]
+        page.set_cropbox(pymupdf.Rect(0.004,0.004,599.996,799.996))
+        self.assertTrue(simple_geometry(page))
+        self.assertEqual(native_candidate_pages(self.pdf,(1,2)),[1])
+
+    def test_real_cropbox_not_allowed(self):
+        self.pdf[0].set_cropbox(pymupdf.Rect(0,0,590,790))
+        self.assertFalse(simple_geometry(self.pdf[0]))
+        self.assertEqual(native_candidate_pages(self.pdf,(1,2)),[])
 
     def test_rotated_page_not_selected(self):
         self.pdf[0].set_rotation(90)
