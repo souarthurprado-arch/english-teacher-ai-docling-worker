@@ -76,6 +76,12 @@ jobs:
               ;;
           esac
 
+      - name: Verify pilot and visual crop regressions
+        if: steps.claim.outputs.has_job == 'true'
+        run: |
+          python3 scripts/test_docling_v2_pilot.py
+          python3 scripts/test_visual_materializer.py
+
       - name: Start local Docling Serve CPU
         if: steps.claim.outputs.has_job == 'true'
         shell: bash
