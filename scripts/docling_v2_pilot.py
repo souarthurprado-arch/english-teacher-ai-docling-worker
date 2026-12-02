@@ -113,7 +113,7 @@ def inspect_result(result: dict) -> dict:
 
 
 def write_private(path: Path, data: dict):
-    with path.open("x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as handle:
+    with open(path, "x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
 
