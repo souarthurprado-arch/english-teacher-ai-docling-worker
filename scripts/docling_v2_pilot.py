@@ -42,7 +42,8 @@ def request_body(page: bytes, profile: str) -> dict:
     if not page or len(page) > MAX_PAGE_BYTES:
         raise ValueError("Page input outside pilot size limit.")
     return {
-        "file_sources": [{"filename": "page.pdf", "base64_string": base64.b64encode(page).decode("ascii")}],
+        "sources": [{"kind": "file", "filename": "page.pdf", "base64_string": base64.b64encode(page).decode("ascii")}],
+        "target": {"kind": "inbody"},
         "options": {
             "from_formats": ["pdf"],
             "to_formats": ["json", "text", "doclang"],
