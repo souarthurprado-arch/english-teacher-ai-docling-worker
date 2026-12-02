@@ -176,7 +176,7 @@ def process_claim(claim: dict) -> None:
     )
     if not response.get("ok"):
         raise RuntimeError("Visual materialization did not finish cleanly.")
-    print(f"Materialized {len(regions)} visual region(s) for extraction {extraction_id}.")
+    print(f"Materialized {len(regions)} visual region(s).")
 
 
 def main() -> None:
@@ -189,4 +189,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # Do not expose a private source URL, source reference or response in public logs.
+        print("Visual materialization failed; inspect private job status.")
+        raise SystemExit(1) from None
