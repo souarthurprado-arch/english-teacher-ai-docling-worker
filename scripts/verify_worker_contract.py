@@ -51,4 +51,9 @@ for needle, label in [
 ]:
     require(needle in hybrid, f"hybrid extractor must preserve {label}")
 
-print("PASS: Docling worker contract")
+require("actions/upload-artifact" not in workflow, "private source material must never become public artifacts")
+require("docker logs eta-docling" not in workflow, "server logs must not be forwarded to public CI")
+require("write_page_audit_previews" not in worker and "write_style_audit" not in worker, "private source audits must not be staged for public upload")
+require("response!r" not in worker and "safe_failure_message" in worker, "failure messages must not expose source data")
+require("inspect private job status" in read("scripts/visual_materializer.py"), "visual failures must be redacted")
+print("PASS: Docling worker contract and public-log privacy")
