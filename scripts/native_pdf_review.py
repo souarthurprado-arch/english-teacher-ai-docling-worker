@@ -42,7 +42,18 @@ def intersection(a: pymupdf.Rect, b: pymupdf.Rect) -> float:
 
 
 def simple_geometry(page: pymupdf.Page) -> bool:
-    return page.rotation == 0 and page.cropbox == page.mediabox and page.rect.x0 == 0 and page.rect.y0 == 0
+    # PDF producers round equivalent page boxes independently. Accept only
+    # negligible numerical differences, not an actual cropped or rotated page.
+    tolerance_pt = 0.02
+    crop, media, rect = page.cropbox, page.mediabox, page.rect
+    if page.rotation != 0 or rect.x0 != 0 or rect.y0 != 0:
+        return False
+    if not all(math.isfinite(v) for box in (crop, media, rect) for v in box):
+        return False
+    return (rect.width > 0 and rect.height > 0
+            and max(abs(a-b) for a,b in zip(crop,media)) <= tolerance_pt
+            and abs(rect.width-crop.width) <= tolerance_pt
+            and abs(rect.height-crop.height) <= tolerance_pt)
 
 
 def native_candidate_pages(pdf: pymupdf.Document, page_range: tuple[int,int]) -> list[int]:
