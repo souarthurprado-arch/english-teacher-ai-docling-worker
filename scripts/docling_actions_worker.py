@@ -258,6 +258,33 @@ def compact_table_data(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def source_text_fragment(raw: dict[str, Any]) -> str:
+    """Keep a list marker only when the extracted original corroborates it.
+
+    Docling separates list markers from TextItem.text. It may also generate
+    enumeration markers for export. Never synthesize a marker from metadata.
+    An uncorroborated enumerated marker is ambiguous and requires recovery.
+    """
+    text = raw.get("text")
+    original = raw.get("orig")
+    value = " ".join(text.split()) if isinstance(text, str) else ""
+    source = " ".join(original.split()) if isinstance(original, str) else ""
+    if raw.get("label") != "list_item":
+        return value or source
+    marker = raw.get("marker")
+    marker = " ".join(marker.split()) if isinstance(marker, str) else ""
+    if not marker:
+        return value or source
+    if value.startswith(marker) and (not source or source == value):
+        return value
+    if source.startswith(marker) and source[len(marker):].strip() == value:
+        return source
+    if raw.get("enumerated") is True:
+        raise RuntimeError("Uncorroborated source list marker; evidence requires recovery.")
+    # Layout-generated bullet markers are not necessarily printed source text.
+    return value or source
+
+
 def compact_document(
     document: dict[str, Any],
     text_content: str,
@@ -288,10 +315,7 @@ def compact_document(
                     raise RuntimeError("Docling element refers to a page outside the batch inventory.")
                 continue
             page_number = page_map[raw_page]
-            candidate = raw.get("text") if isinstance(raw.get("text"), str) else raw.get("orig")
-            if not isinstance(candidate, str):
-                continue
-            fragment = " ".join(candidate.split()).strip()
+            fragment = source_text_fragment(raw)
             if not fragment:
                 continue
             fragment = fragment[:500]
@@ -375,10 +399,7 @@ def compact_document(
             bbox = normalize_bbox(prov.get("bbox"), size)
             if not bbox:
                 continue
-            candidate = raw.get("text") if isinstance(raw.get("text"), str) else raw.get("orig")
-            if not isinstance(candidate, str):
-                continue
-            fragment = " ".join(candidate.split()).strip()
+            fragment = source_text_fragment(raw)
             if not fragment:
                 continue
             if raw_page not in page_map:
