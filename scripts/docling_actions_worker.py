@@ -122,7 +122,7 @@ def page_size(document: dict[str, Any], page_no: int) -> tuple[float, float] | N
     pages = document.get("pages")
     if not isinstance(pages, dict):
         return None
-    raw = pages.get(str(page_no)) or pages.get(str(page_no - 1))
+    raw = pages.get(str(page_no))
     if not isinstance(raw, dict):
         return None
     size = raw.get("size")
@@ -147,15 +147,16 @@ def normalize_bbox(value: Any, size: tuple[float, float]) -> dict[str, Any] | No
     if origin == "BOTTOMLEFT":
         top = page_height - max(t, b)
         bottom = page_height - min(t, b)
-    else:
+    elif origin == "TOPLEFT":
         top, bottom = min(t, b), max(t, b)
+    else:
+        return None
 
-    def clamp(n: float) -> float:
-        return max(0.0, min(1.0, n))
-
-    x, y = clamp(left / page_width), clamp(top / page_height)
-    x2, y2 = clamp(right / page_width), clamp(bottom / page_height)
-    width, height = clamp(x2 - x), clamp(y2 - y)
+    x, y = left / page_width, top / page_height
+    x2, y2 = right / page_width, bottom / page_height
+    if min(x, y) < 0 or max(x2, y2) > 1.000001:
+        return None
+    width, height = min(x2, 1.0) - x, min(y2, 1.0) - y
     if width <= 0 or height <= 0:
         return None
     return {
@@ -402,6 +403,7 @@ def extract_batch(
     force_ocr: bool = False,
 ) -> dict[str, Any]:
     options: dict[str, Any] = {
+        "pipeline": "standard",
         "to_formats": ["json", "text"],
         "image_export_mode": "placeholder",
         "include_images": False,
@@ -410,7 +412,7 @@ def extract_batch(
         "force_ocr": force_ocr,
         "do_table_structure": True,
         "table_mode": "accurate",
-        "abort_on_error": False,
+        "abort_on_error": True,
     }
     if page_range:
         options["page_range"] = list(page_range)
@@ -423,6 +425,8 @@ def extract_batch(
     )
     if not isinstance(raw, dict):
         raise RuntimeError("Docling returned an invalid response.")
+    if raw.get("status") != "success" or raw.get("errors"):
+        raise RuntimeError("Docling conversion incomplete; evidence requires recovery.")
     result = raw.get("document")
     if not isinstance(result, dict):
         raise RuntimeError(f"Docling did not return a document ({raw.get('status')}).")
