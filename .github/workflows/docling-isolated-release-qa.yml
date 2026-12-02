@@ -1,0 +1,109 @@
+name: Docling isolated release QA
+
+# Manual, synthetic-only qualification. This workflow never claims a production
+# job, receives an original document, uses OIDC, or publishes an artifact.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docling-isolated-release-qa
+  cancel-in-progress: false
+
+jobs:
+  synthetic-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYMUPDF4LLM_LICENSE_MODE: DISABLED
+      DOCLING_WORKER_URL: ""
+      ETA_LOCAL_DOCLING_API_KEY: ""
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v7
+        with:
+          ref: 7ef6ccb74279085d5fd7ecb68fba229df6ca2956
+          persist-credentials: false
+      - name: Verify candidate and prepare CPU test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "7ef6ccb74279085d5fd7ecb68fba229df6ca2956"
+          python3 -m venv /tmp/eta-qa-venv
+          /tmp/eta-qa-venv/bin/pip install --disable-pip-version-check pypdf==6.19.0 Pillow==11.3.0 PyMuPDF==1.26.4
+          /tmp/eta-qa-venv/bin/python scripts/verify_worker_contract.py
+          /tmp/eta-qa-venv/bin/python scripts/test_hybrid_consensus.py
+          /tmp/eta-qa-venv/bin/python scripts/test_docling_v2_pilot.py
+          /tmp/eta-qa-venv/bin/python scripts/test_visual_materializer.py
+      - name: Create synthetic English exercise
+        run: |
+          /tmp/eta-qa-venv/bin/python - <<'PY'
+          import fitz
+          with fitz.open() as doc:
+              p=doc.new_page(width=595,height=842)
+              lines=["Choose the correct word.", "They ___ football.", "A. play", "B. plays", "C. playing"]
+              for i,line in enumerate(lines):
+                  p.insert_text((70,90+34*i),line,fontsize=16)
+              doc.save("/tmp/eta-qa-source.pdf")
+          PY
+      - name: Start official Docling CPU image, standard pipeline only
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull quay.io/docling-project/docling-serve-cpu:v1.41.0
+          docker image inspect quay.io/docling-project/docling-serve-cpu:v1.41.0 --format '{{json .RepoDigests}}'
+          docker run -d --name eta-qa-docling \
+            -p 127.0.0.1:5001:5001 \
+            -e DOCLING_SERVE_ENABLE_UI=false \
+            -e DOCLING_SERVE_ENABLE_API_DOCS=false \
+            -e DOCLING_SERVE_ENABLE_CALLBACKS=false \
+            -e DOCLING_SERVE_ENABLE_REMOTE_SERVICES=false \
+            -e DOCLING_SERVE_LOAD_MODELS_AT_BOOT=true \
+            -e DOCLING_SERVE_ALLOWED_PIPELINES=standard \
+            -e DOCLING_SERVE_DEFAULT_PIPELINE=standard \
+            -e DOCLING_SERVE_MAX_SYNC_WAIT=400 \
+            -e DOCLING_DEVICE=cpu -e DOCLING_NUM_THREADS=2 \
+            quay.io/docling-project/docling-serve-cpu:v1.41.0
+          for attempt in $(seq 1 180); do
+            if curl --fail --silent --max-time 3 http://127.0.0.1:5001/health >/dev/null; then
+              exit 0
+            fi
+            test "$(docker inspect --format '{{.State.Running}}' eta-qa-docling)" = true
+            sleep 2
+          done
+          exit 1
+      - name: Real Docling conversion and exact source check
+        shell: bash
+        run: |
+          set -euo pipefail
+          /tmp/eta-qa-venv/bin/python scripts/docling_v2_pilot.py /tmp/eta-qa-source.pdf --pages 1 --profiles standard --output /tmp/eta-qa-evidence
+          /tmp/eta-qa-venv/bin/python - <<'PY'
+          import json,re
+          from pathlib import Path
+          root=Path("/tmp/eta-qa-evidence")
+          report=json.loads((root/"report.json").read_text())
+          assert report["release_approved"] is False
+          assert len(report["results"])==1
+          record=report["results"][0]
+          assert record["status"]=="AWAITING_EDITORIAL_REVIEW"
+          raw=json.loads((root/record["raw_response"]).read_text())
+          document=raw["document"]["json_content"]
+          if isinstance(document,str):
+              document=json.loads(document)
+          visible=re.sub(r"\s+"," "," ".join(item.get("text","") for item in document["texts"])).strip()
+          expected=["Choose the correct word.","They ___ football.","A. play","B. plays","C. playing"]
+          cursor=0
+          for part in expected:
+              at=visible.find(part,cursor)
+              assert at>=0, "Synthetic source fidelity or reading order mismatch"
+              cursor=at+len(part)
+          print("REAL_DOCLING_SYNTHETIC_TEXT_AND_OPTION_ORDER_PASS")
+          print("No production import or publication performed.")
+          PY
+      - name: Remove synthetic files and stop local container
+        if: always()
+        run: |
+          docker rm -f eta-qa-docling >/dev/null 2>&1 || true
+          rm -rf /tmp/eta-qa-evidence /tmp/eta-qa-source.pdf /tmp/eta-qa-venv
