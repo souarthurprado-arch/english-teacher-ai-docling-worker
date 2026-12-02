@@ -275,9 +275,16 @@ def source_text_fragment(raw: dict[str, Any]) -> str:
     marker = " ".join(marker.split()) if isinstance(marker, str) else ""
     if not marker:
         return value or source
-    if value.startswith(marker) and (not source or source == value):
+    def has_marker(fragment: str) -> bool:
+        if not fragment.startswith(marker):
+            return False
+        tail = fragment[len(marker):]
+        # Bare letters/numbers must be separated from the word that follows.
+        return not tail or tail[0].isspace() or not marker[-1].isalnum()
+
+    if has_marker(value) and (not source or source == value):
         return value
-    if source.startswith(marker) and source[len(marker):].strip() == value:
+    if value and has_marker(source) and source[len(marker):].strip() == value:
         return source
     if raw.get("enumerated") is True:
         raise RuntimeError("Uncorroborated source list marker; evidence requires recovery.")
