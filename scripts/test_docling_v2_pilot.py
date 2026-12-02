@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from docling_v2_pilot import endpoint, request_body, inspect_result, valid_bbox
-from docling_actions_worker import batch_page_map, normalize_bbox, extract_batch
+from docling_actions_worker import batch_page_map, normalize_bbox, extract_batch, compact_document, source_text_fragment
 
 def fixture():
     return {"status":"success","errors":[],"document":{"json_content":{
@@ -31,6 +31,38 @@ class PilotTests(unittest.TestCase):
             self.assertEqual(request["target"],{"kind":"inbody"})
             self.assertNotIn("http_sources",request)
             self.assertEqual(request["options"]["page_range"],[1,1])
+
+    def test_source_marker_preserved_without_invention(self):
+        for marker, value, original in [
+            ("C.", "playing", "C. playing"),
+            ("(b)", "go", "(b) go"),
+            ("2)", "writes", "2)writes"),
+            ("A.", "A. play", "A. play"),
+        ]:
+            raw = {"label":"list_item","text":value,"orig":original,"marker":marker,"enumerated":True}
+            self.assertEqual(source_text_fragment(raw),original)
+        # Ordinary words and automatically generated bullets stay unmodified.
+        self.assertEqual(source_text_fragment({"label":"text","text":"play","orig":"PLAY"}),"play")
+        self.assertEqual(source_text_fragment({"label":"list_item","text":"play","orig":"play","marker":"-","enumerated":False}),"play")
+        for raw in [
+            {"label":"list_item","text":"play","orig":"play","marker":"A.","enumerated":True},
+            {"label":"list_item","text":"play","orig":"B. play","marker":"A.","enumerated":True},
+            {"label":"list_item","text":"play","orig":"A. plays","marker":"A.","enumerated":True},
+        ]:
+            with self.assertRaises(RuntimeError):
+                source_text_fragment(raw)
+
+    def test_compact_evidence_retains_source_marker_in_both_modes(self):
+        document=fixture()["document"]["json_content"]
+        document["texts"][0].update(label="list_item",text="playing",orig="C. playing",marker="C.",enumerated=True)
+        for reconstruct in [False,True]:
+            evidence=compact_document(document,"",page_range=(1,1),total_pages=1,preserve_text_geometry=reconstruct)
+            self.assertEqual(evidence["text_content"],"[[PAGE 1]]\nC. playing")
+            if reconstruct:
+                self.assertEqual(evidence["elements"][0]["text"],"C. playing")
+        document["texts"][0]["orig"]="playing"
+        with self.assertRaises(RuntimeError):
+            compact_document(document,"",page_range=(1,1),total_pages=1)
 
     def test_loopback_only(self):
         self.assertEqual(endpoint("http://127.0.0.1:5001"),"http://127.0.0.1:5001/v1/convert/source")
