@@ -96,13 +96,13 @@ jobs:
             fi
             if ! docker inspect eta-docling >/dev/null 2>&1; then
               echo "Docling container exited unexpectedly."
-              docker logs eta-docling || true
+              echo "Docling server failed to initialize."
               exit 1
             fi
             sleep 2
           done
           echo "Docling health check timed out."
-          docker logs eta-docling || true
+          echo "Docling server failed to initialize."
           exit 1
 
       - name: Extract queued imports sequentially
