@@ -168,14 +168,28 @@ def normalize_bbox(value: Any, size: tuple[float, float]) -> dict[str, Any] | No
     }
 
 
-def absolute_page(raw_page: int, page_range: tuple[int, int] | None) -> int:
-    if not page_range or page_range[0] <= 1:
-        return raw_page
+def batch_page_map(document: dict[str, Any], page_range: tuple[int, int] | None) -> dict[int, int]:
+    """Distinguish absolute and batch-relative numbering by complete coverage."""
+    pages = document.get("pages")
+    if not isinstance(pages, dict):
+        if page_range is None:
+            return {}
+        raise RuntimeError("Docling did not return a page inventory.")
+    if any(not isinstance(key, str) or not key.isdigit() or str(int(key)) != key or int(key) < 1 for key in pages):
+        raise RuntimeError("Docling page identifiers are invalid.")
+    actual = {int(key) for key in pages}
+    if page_range is None:
+        return {page: page for page in actual}
     start, end = page_range
-    batch_len = end - start + 1
-    if 1 <= raw_page <= batch_len:
-        return start + raw_page - 1
-    return raw_page
+    if start < 1 or end < start:
+        raise RuntimeError("Invalid source page range.")
+    absolute = set(range(start, end + 1))
+    relative = set(range(1, end - start + 2))
+    if actual == absolute:
+        return {page: page for page in actual}
+    if actual == relative:
+        return {page: start + page - 1 for page in actual}
+    raise RuntimeError("Docling batch page inventory incomplete or ambiguous.")
 
 
 def compact_table_data(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -252,6 +266,7 @@ def compact_document(
     total_pages: int | None,
     preserve_text_geometry: bool = False,
 ) -> dict[str, Any]:
+    page_map = batch_page_map(document, page_range)
     page_fragments: dict[int, list[str]] = {}
     seen_fragments: dict[int, set[str]] = {}
 
@@ -265,10 +280,14 @@ def compact_document(
             if not prov:
                 continue
             raw_page_float = finite(prov.get("page_no"))
-            if raw_page_float is None or raw_page_float < 1:
+            if raw_page_float is None or raw_page_float < 1 or not raw_page_float.is_integer():
                 continue
             raw_page = int(raw_page_float)
-            page_number = absolute_page(raw_page, page_range)
+            if raw_page not in page_map:
+                if page_range is not None:
+                    raise RuntimeError("Docling element refers to a page outside the batch inventory.")
+                continue
+            page_number = page_map[raw_page]
             candidate = raw.get("text") if isinstance(raw.get("text"), str) else raw.get("orig")
             if not isinstance(candidate, str):
                 continue
@@ -304,7 +323,7 @@ def compact_document(
             if not prov:
                 continue
             raw_page_float = finite(prov.get("page_no"))
-            if raw_page_float is None or raw_page_float < 1:
+            if raw_page_float is None or raw_page_float < 1 or not raw_page_float.is_integer():
                 continue
             raw_page = int(raw_page_float)
             size = page_size(document, raw_page)
@@ -313,7 +332,11 @@ def compact_document(
             bbox = normalize_bbox(prov.get("bbox"), size)
             if not bbox:
                 continue
-            page_number = absolute_page(raw_page, page_range)
+            if raw_page not in page_map:
+                if page_range is not None:
+                    raise RuntimeError("Docling element refers to a page outside the batch inventory.")
+                continue
+            page_number = page_map[raw_page]
             local_ref = raw.get("self_ref")
             if not isinstance(local_ref, str) or not local_ref.strip():
                 local_ref = f"#/{key}/{index}"
@@ -343,7 +366,7 @@ def compact_document(
             if not prov:
                 continue
             raw_page_float = finite(prov.get("page_no"))
-            if raw_page_float is None or raw_page_float < 1:
+            if raw_page_float is None or raw_page_float < 1 or not raw_page_float.is_integer():
                 continue
             raw_page = int(raw_page_float)
             size = page_size(document, raw_page)
@@ -358,7 +381,11 @@ def compact_document(
             fragment = " ".join(candidate.split()).strip()
             if not fragment:
                 continue
-            page_number = absolute_page(raw_page, page_range)
+            if raw_page not in page_map:
+                if page_range is not None:
+                    raise RuntimeError("Docling element refers to a page outside the batch inventory.")
+                continue
+            page_number = page_map[raw_page]
             local_ref = raw.get("self_ref")
             if not isinstance(local_ref, str) or not local_ref.strip():
                 local_ref = f"#/texts/{index}"
