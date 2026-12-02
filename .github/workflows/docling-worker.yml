@@ -81,8 +81,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker pull quay.io/docling-project/docling-serve-cpu:v1.29.0
-          docker run -d --rm             --name eta-docling             -p 5001:5001             -e DOCLING_SERVE_ENABLE_UI=false             -e DOCLING_SERVE_ENABLE_API_DOCS=false             -e DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1             -e DOCLING_SERVE_LOAD_MODELS_AT_BOOT=true             -e DOCLING_DEVICE=cpu             -e DOCLING_NUM_THREADS=2             quay.io/docling-project/docling-serve-cpu:v1.29.0
+          docker pull quay.io/docling-project/docling-serve-cpu:v1.41.0
+          docker run -d --rm             --name eta-docling             -p 127.0.0.1:5001:5001             -e DOCLING_SERVE_ENABLE_UI=false             -e DOCLING_SERVE_ENABLE_API_DOCS=false             -e DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1             -e DOCLING_SERVE_LOAD_MODELS_AT_BOOT=true -e DOCLING_SERVE_DEFAULT_PIPELINE=standard -e DOCLING_SERVE_ALLOWED_PIPELINES=standard -e DOCLING_SERVE_ENABLE_CALLBACKS=false -e DOCLING_SERVE_ENABLE_REMOTE_SERVICES=false -e DOCLING_SERVE_MAX_SYNC_WAIT=400             -e DOCLING_DEVICE=cpu             -e DOCLING_NUM_THREADS=2             quay.io/docling-project/docling-serve-cpu:v1.41.0
           for attempt in $(seq 1 90); do
             if curl --fail --silent http://127.0.0.1:5001/health >/dev/null; then
               echo "Docling is healthy."
